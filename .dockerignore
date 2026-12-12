@@ -1,0 +1,15 @@
+**
+!web/
+!web/**
+web/node_modules
+web/dist
+web/test-results
+!src/
+!src/**
+!migrations/
+!migrations/**
+!Cargo.*
+!build.rs
+!docs/workflow.schema.json
+!LICENSE
+!THIRD-PARTY-NOTICES.txt

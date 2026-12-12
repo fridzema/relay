@@ -1,0 +1,15 @@
+schema: 1
+name: Customer rows
+source: customers
+watch:
+  include: "*.csv"
+  max_bytes: 2097152
+attempts: 3
+concurrency: 2
+nodes:
+  - {id: check, kind: extension, config: {extension: csv}, x: 0, y: 0}
+  - {id: convert, kind: csv_to_json, x: 280, y: 0}
+  - {id: publish, kind: deliver, config: {folder: records}, x: 560, y: 0}
+edges:
+  - {from: check, to: convert}
+  - {from: convert, to: publish}

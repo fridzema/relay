@@ -1,0 +1,7 @@
+target/
+node_modules/
+dist/
+relay-data/
+.env
+playwright-report/
+test-results/

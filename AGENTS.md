@@ -1,0 +1,1 @@
+Use only synthetic data. Run scripts/check before release. Keep migrations additive and published definitions immutable. Coordinate API changes with web and CLI. Record unverified gates in PROGRESS.md.

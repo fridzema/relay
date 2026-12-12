@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "Distribute incoming files",
+  "nodes": [
+    {"id":"index","kind":"metadata","x":0,"y":100},
+    {"id":"primary","kind":"deliver","config":{"folder":"primary"},"x":300,"y":0},
+    {"id":"archive","kind":"archive","x":300,"y":200},
+    {"id":"backup","kind":"deliver","config":{"folder":"backup","filename":"{hash}-{stem}.zip"},"x":600,"y":200}
+  ],
+  "edges": [
+    {"from":"index","to":"primary"},
+    {"from":"index","to":"archive"},
+    {"from":"archive","to":"backup"}
+  ]
+}

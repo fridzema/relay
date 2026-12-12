@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../target/packages"
+name="relay-$(../release/relay version)-$(uname -s)-$(uname -m)"
+sha256sum -c "$name.tar.gz.sha256"
+testdir=$(mktemp -d)
+pid=
+cleanup() {
+  if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
+  rm -rf "$testdir"
+}
+trap cleanup EXIT
+tar -xzf "$name.tar.gz" -C "$testdir"
+cd "$testdir/$name"
+export RELAY_DATA="$testdir/data"
+./relay workflow validate examples/csv.yaml
+./relay serve --bind 127.0.0.1:19881 &
+pid=$!
+curl -fsS --retry 4 --retry-connrefused http://127.0.0.1:19881/api/v1/ready
+kill -0 "$pid"
+curl -fsS http://127.0.0.1:19881/ | grep -iq '<!doctype html>'
+kill -TERM "$pid"
+wait "$pid"
+pid=
+./relay doctor

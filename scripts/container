@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+docker build "$@" -t relay:local .
+id=$(docker run --network none -d relay:local)
+trap 'docker stop "$id" >/dev/null; docker rm "$id" >/dev/null' EXIT
+docker exec "$id" curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8787/api/v1/ready
+docker exec "$id" curl -fsS http://127.0.0.1:8787/ | grep -iq '<!doctype html>'

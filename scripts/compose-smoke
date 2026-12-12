@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Runs only against a fresh project-specific volume and relay:local.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+project=relay-test-$(cat /proc/sys/kernel/random/uuid)
+cat > "$tmp/test.yaml" <<'YAML'
+services:
+  relay:
+    image: relay:local
+    ports: !reset []
+YAML
+compose=(docker compose --project-name "$project" -f compose.yaml -f "$tmp/test.yaml")
+cleanup(){
+  "${compose[@]}" down -v
+  rm -f "$tmp/test.yaml"
+  rmdir "$tmp"
+}
+trap cleanup EXIT
+"${compose[@]}" up -d --wait --no-build
+"${compose[@]}" exec -T relay sh -ec 'test "$(id -u)" = 10001 && echo synthetic > /data/inbox/check.txt'
+"${compose[@]}" up -d --wait --no-build --force-recreate
+"${compose[@]}" exec -T relay sh -ec 'grep -q synthetic /data/inbox/check.txt && curl -fsS http://127.0.0.1:8787/api/v1/ready'

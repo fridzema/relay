@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+(cd web && bun install --frozen-lockfile && bunx prettier --check src tests && bun run lint && bun run typecheck && bun run test && bun run build)
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --all-features
+cargo build --release --locked --workspace
+BIN=target/release/relay node tests/lifecycle.mjs
+(cd web && RELAY_BINARY=../target/release/relay bun run test:e2e)
+cargo audit
+cargo deny check

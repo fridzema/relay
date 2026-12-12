@@ -1,0 +1,20 @@
+{
+  "pdf_info_v1": {
+    "program": "/usr/bin/pdfinfo",
+    "args": ["{input}"],
+    "capture": true,
+    "timeout": 30
+  },
+  "pdf_first_page_v1": {
+    "program": "/usr/bin/pdfseparate",
+    "args": ["-f", "1", "-l", "1", "{input}", "page-%d.pdf"],
+    "output": "page-1.pdf",
+    "timeout": 60
+  },
+  "pdf_merge_v1": {
+    "program": "/usr/bin/pdfunite",
+    "args": ["{inputs}", "merged.pdf"],
+    "output": "merged.pdf",
+    "timeout": 60
+  }
+}

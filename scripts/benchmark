@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+cargo build --locked --release --examples
+# wait4 reports the child's own resource use, excluding compilation.
+python3 - <<'PY'
+import os
+for example in ("history","large_file"):
+    program="target/release/examples/"+example
+    pid=os.posix_spawn(program,[program],os.environ)
+    _,status,usage=os.wait4(pid,0)
+    print(example,usage,flush=True)
+    if status:
+        raise SystemExit(1)
+PY

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Relay workflow v1",
+  "type":"object","additionalProperties":false,
+  "required":["schema","name","nodes","edges"],
+  "properties":{
+    "schema":{"const":1},
+    "name":{"type":"string","minLength":1,"maxLength":128},
+    "source":{"anyOf":[{"$ref":"#/$defs/id"},{"type":"null"}]},
+    "watch":{"type":"object","additionalProperties":false,"properties":{
+      "include":{"type":["string","null"]},"exclude":{"type":["string","null"]},
+      "recursive":{"type":"boolean"},"ready_marker":{"type":"boolean"},
+      "max_bytes":{"type":["integer","null"],"minimum":0}
+    }},
+    "concurrency":{"type":"integer","minimum":1,"maximum":64,"default":2},
+    "attempts":{"type":"integer","minimum":1,"maximum":64,"default":3},
+    "variables":{"type":"object","propertyNames":{"$ref":"#/$defs/id"},"maxProperties":64,"additionalProperties":{"type":"string","maxLength":240}},
+    "nodes":{"type":"array","minItems":1,"maxItems":128,"items":{
+      "type":"object","additionalProperties":false,"required":["id","kind"],
+      "properties":{
+        "id":{"$ref":"#/$defs/id"},"kind":{"type":"string"},
+        "config":{"type":"object"},"x":{"type":"number"},"y":{"type":"number"},
+        "timeout":{"type":"integer","minimum":1,"maximum":86400,"default":300}
+      }
+    }},
+    "edges":{"type":"array","maxItems":512,"items":{
+      "type":"object","additionalProperties":false,"required":["from","to"],
+      "properties":{
+        "from":{"$ref":"#/$defs/id"},"to":{"$ref":"#/$defs/id"},
+        "on":{"enum":["success","failure"],"default":"success"}
+      }
+    }}
+  },
+  "$defs":{"id":{"type":"string","pattern":"^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$"}}
+}
