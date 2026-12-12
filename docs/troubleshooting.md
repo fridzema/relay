@@ -11,6 +11,6 @@
 |Recovery required|Confirm external effects and destination hashes. After correcting the failure, use Retry in Jobs or the offline CLI.|
 |Input rejected for capacity|Stop sending data. Check free space, registered quota, pending jobs and scratch use. Make a backup, preview retention, then expire only approved artifacts.|
 |Destination collision|Compare BLAKE3, choose a unique template or ask the destination owner to reconcile. Never enable overwrite just to bypass a collision.|
-|HTTPS outcome uncertain|Check the receiver by Idempotency-Key. The empty receipt is a replay barrier. Follow deployment.md.|
+|HTTPS outcome uncertain|Check the receiver by Idempotency-Key. Empty, damaged, legacy and mismatched receipts block replay. Never assume a blocked request failed to arrive. Follow deployment.md.|
 |Tool missing|Check absolute program paths, environment references, access bits and optional dependencies. Restart after changing profiles.|
 |Backup restore rejected|Check the manifest, original files, permissions and target. Restore only into a new directory. Do not edit checksums to force acceptance.|

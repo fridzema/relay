@@ -1,0 +1,9 @@
+schema: 1
+name: Normalize text files
+nodes:
+  - {id: normalize, kind: normalize_lines, config: {style: LF}, x: 0, y: 0}
+  - {id: count, kind: line_count, x: 260, y: 0}
+  - {id: deliver, kind: deliver, config: {folder: text, filename: "{lines}-{name}"}, x: 520, y: 0}
+edges:
+  - {from: normalize, to: count}
+  - {from: count, to: deliver}

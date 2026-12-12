@@ -6,7 +6,7 @@ FROM rust:1.100-bookworm AS builder
 WORKDIR /src
 RUN --mount=type=bind,target=/input --mount=type=bind,from=web,source=/app/dist,target=/assets --mount=type=cache,target=/src/target --mount=type=cache,target=/usr/local/cargo/registry --mount=type=secret,id=ca \
     set -eu; if [ -f /run/secrets/ca ]; then export CARGO_HTTP_CAINFO=/run/secrets/ca; fi; \
-    cp -R /input/Cargo.* /input/src /input/build.rs /input/migrations /input/docs .; \
+    cp -R /input/Cargo.* /input/crates /input/extensions /input/src /input/build.rs /input/migrations /input/docs .; \
     mkdir web; cp -R /assets web/dist; cargo build --release --locked; cp target/release/relay /relay
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/* && mkdir /data && chown 10001:10001 /data

@@ -235,14 +235,18 @@ fn catalogue() -> Value {
         json!({}),
         &[],
     );
-    add(
-        "line_count",
-        "Line count",
-        "Data",
-        "Count LF-delimited lines and expose {lines}.",
-        json!({}),
-        &[],
-    );
+    for processor in super::native::registered() {
+        let manifest = processor.manifest();
+        assert!(
+            identifier(manifest.id) && !manifest.id.contains('.'),
+            "invalid native processor id"
+        );
+        assert!(
+            !entries.iter().any(|e| e["id"] == manifest.id),
+            "duplicate processor id"
+        );
+        entries.push(manifest.document());
+    }
     super::commands::append(&mut entries);
     super::remotes::append(&mut entries);
     crate::endpoints::append(&mut entries);

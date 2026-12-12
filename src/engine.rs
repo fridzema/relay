@@ -13,7 +13,7 @@ use std::{
 };
 
 mod commands;
-mod line_count;
+mod native;
 mod processors;
 mod registry;
 pub mod remotes;
@@ -238,7 +238,10 @@ async fn step(
     .await?
 }
 
-pub(crate) struct Derived {
+pub(crate) struct Checkpoint {
+    pub vars: BTreeMap<String, String>,
+    pub failure: bool,
+    pub detail: String,
     pub node: String,
     pub name: String,
     pub path: PathBuf,
@@ -259,10 +262,108 @@ where
     F: Fn(String, String, String) -> Fut,
     Fut: Future<Output = Result<()>>,
 {
-    run_graph(w, input, name, root, job, checkpoint, |out| async move {
-        Ok(out.path)
-    })
+    let record = |out: Checkpoint| {
+        let callback = &checkpoint;
+        async move {
+            callback(
+                out.node,
+                if out.failure { "failed" } else { "completed" }.into(),
+                out.detail,
+            )
+            .await?;
+            Ok(out.path)
+        }
+    };
+    run_graph(
+        w,
+        input,
+        name,
+        root,
+        job,
+        &checkpoint,
+        Journal {
+            saved: BTreeMap::new(),
+            record,
+        },
+    )
     .await
+}
+
+pub(crate) struct Journal<P> {
+    pub saved: BTreeMap<String, Checkpoint>,
+    pub record: P,
+}
+
+// Validate all saved ancestry before permitting any new side effects. An inactive
+// route can be reconstructed only when every predecessor has been resolved.
+fn restore(
+    w: &Workflow,
+    original: &Artifact,
+    mut saved: BTreeMap<String, Checkpoint>,
+) -> Result<BTreeMap<String, State>> {
+    let mut states = BTreeMap::new();
+    while !saved.is_empty() {
+        let before = states.len();
+        for n in &w.nodes {
+            if states.contains_key(&n.id)
+                || !w.incoming(&n.id).all(|e| states.contains_key(&e.from))
+            {
+                continue;
+            }
+            let parents = active_inputs(w, &n.id, &states, original);
+            if parents.is_empty() {
+                ensure!(!saved.contains_key(&n.id), "checkpoint on inactive route");
+                states.insert(n.id.clone(), State::Skipped);
+            } else if let Some(c) = saved.remove(&n.id) {
+                ensure!(
+                    parents.iter().map(|p| &p.path).eq(c.parents.iter()),
+                    "checkpoint ancestry mismatch"
+                );
+                safe_name(&c.name)?;
+                if c.failure {
+                    ensure!(
+                        w.edges.iter().any(|e| e.from == n.id && e.on == "failure")
+                            && c.path == parents[0].path,
+                        "invalid failure checkpoint"
+                    );
+                }
+                let port = if c.failure { "failure" } else { "success" };
+                states.insert(
+                    n.id.clone(),
+                    State::Output(
+                        port,
+                        Artifact {
+                            path: c.path,
+                            name: c.name,
+                            vars: c.vars,
+                        },
+                    ),
+                );
+            }
+        }
+        ensure!(states.len() > before, "incomplete checkpoint chain");
+    }
+    Ok(states)
+}
+
+fn active_inputs(
+    w: &Workflow,
+    id: &str,
+    states: &BTreeMap<String, State>,
+    original: &Artifact,
+) -> Vec<Artifact> {
+    let mut inputs = BTreeMap::new();
+    for e in w.incoming(id) {
+        if let State::Output(port, a) = &states[&e.from]
+            && *port == e.on
+        {
+            inputs.insert(e.from.clone(), a.clone());
+        }
+    }
+    if w.incoming(id).next().is_none() {
+        inputs.insert(String::new(), original.clone());
+    }
+    inputs.into_values().collect()
 }
 
 pub(crate) async fn run_graph<F, Fut, P, Published>(
@@ -272,12 +373,12 @@ pub(crate) async fn run_graph<F, Fut, P, Published>(
     root: &Path,
     job: &str,
     checkpoint: F,
-    publish: P,
+    journal: Journal<P>,
 ) -> Result<()>
 where
     F: Fn(String, String, String) -> Fut,
     Fut: Future<Output = Result<()>>,
-    P: Fn(Derived) -> Published,
+    P: Fn(Checkpoint) -> Published,
     Published: Future<Output = Result<PathBuf>>,
 {
     use futures_util::{StreamExt, stream};
@@ -291,7 +392,21 @@ where
     let tmp = root.join("tmp");
     tokio::fs::create_dir_all(&tmp).await?;
     let dir = Arc::new(tempfile::tempdir_in(tmp)?);
-    let mut states = BTreeMap::<String, State>::new();
+    let mut states = restore(w, &original, journal.saved)?;
+    for (node, state) in &states {
+        let status = match state {
+            State::Skipped => "skipped",
+            State::Output("success", _) => "completed",
+            State::Output(_, _) => "failed",
+        };
+        checkpoint(
+            node.clone(),
+            status.into(),
+            "Restored from verified checkpoint".into(),
+        )
+        .await?;
+    }
+    let mut blocked = BTreeSet::new();
     let mut failure: Option<anyhow::Error> = None;
     while states.len() < w.nodes.len() {
         let mut ready = Vec::new();
@@ -301,18 +416,15 @@ where
             {
                 continue;
             }
-            let mut inputs = BTreeMap::new();
-            for e in w.incoming(&n.id) {
-                if let State::Output(port, a) = &states[&e.from]
-                    && *port == e.on
-                {
-                    inputs.insert(e.from.clone(), a.clone());
-                }
-            }
-            if w.incoming(&n.id).next().is_none() {
-                inputs.insert(String::new(), original.clone());
-            }
-            ready.push((n.clone(), inputs.into_values().collect::<Vec<_>>()));
+            // A join downstream of an unhandled error must not consume
+            // partial input. Independent branches can still finish.
+            let inputs = if w.incoming(&n.id).any(|e| blocked.contains(&e.from)) {
+                blocked.insert(n.id.clone());
+                Vec::new()
+            } else {
+                active_inputs(w, &n.id, &states, &original)
+            };
+            ready.push((n.clone(), inputs));
         }
         ready.sort_by_key(|(n, _)| n.id.clone());
         let mut tasks = stream::iter(ready)
@@ -343,32 +455,39 @@ where
             .buffered(w.concurrency as usize);
         while let Some(task) = tasks.next().await {
             let (n, result) = task?;
-            let (state, status, msg) = match result {
-                None => (State::Skipped, "skipped", "inactive route".into()),
-                Some((_, Ok((mut out, msg)), parents)) => {
-                    if !parents.contains(&out.path) {
-                        safe_name(&out.name)?;
-                        out.path = publish(Derived {
-                            node: n.id.clone(),
-                            name: out.name.clone(),
-                            path: out.path,
-                            parents,
-                        })
-                        .await?;
-                    }
-                    (State::Output("success", out), "completed", msg)
-                }
-                Some((original, Err(err), _)) => {
+            let Some((first, result, parents)) = result else {
+                checkpoint(n.id.clone(), "skipped".into(), "inactive route".into()).await?;
+                states.insert(n.id, State::Skipped);
+                continue;
+            };
+            let (mut output, detail, failed) = match result {
+                Ok((out, msg)) => (out, msg, false),
+                Err(err) => {
                     let msg = err.to_string();
-                    if !w.edges.iter().any(|e| e.from == n.id && e.on == "failure")
-                        && failure.as_ref().is_none_or(|e| e.is::<std::io::Error>())
-                    {
-                        failure = Some(err);
+                    if !w.edges.iter().any(|e| e.from == n.id && e.on == "failure") {
+                        if failure.as_ref().is_none_or(|e| e.is::<std::io::Error>()) {
+                            failure = Some(err);
+                        }
+                        checkpoint(n.id.clone(), "failed".into(), msg).await?;
+                        blocked.insert(n.id.clone());
+                        states.insert(n.id, State::Skipped);
+                        continue;
                     }
-                    (State::Output("failure", original), "failed", msg)
+                    (first, msg, true)
                 }
             };
-            checkpoint(n.id.clone(), status.into(), msg).await?;
+            safe_name(&output.name)?;
+            output.path = (journal.record)(Checkpoint {
+                node: n.id.clone(),
+                path: output.path,
+                name: output.name.clone(),
+                vars: output.vars.clone(),
+                parents,
+                failure: failed,
+                detail,
+            })
+            .await?;
+            let state = State::Output(if failed { "failure" } else { "success" }, output);
             states.insert(n.id.clone(), state);
         }
     }

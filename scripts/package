@@ -10,7 +10,7 @@ tmp=$(mktemp -d "$PWD/target/packages/build.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/$name"
 install -m 755 target/release/relay "$tmp/$name/relay"
-cp -R LICENSE THIRD-PARTY-NOTICES.txt README.md SECURITY.md CONTRIBUTING.md CHANGELOG.md .env.example PLAN.md PROGRESS.md docs examples src scripts migrations tests Cargo.lock Cargo.toml build.rs Dockerfile compose.yaml .dockerignore .gitignore deny.toml "$tmp/$name/"
+cp -R LICENSE THIRD-PARTY-NOTICES.txt README.md SECURITY.md CONTRIBUTING.md CHANGELOG.md .env.example PLAN.md PROGRESS.md docs examples src crates extensions scripts migrations tests Cargo.lock Cargo.toml build.rs Dockerfile compose.yaml .dockerignore .gitignore deny.toml "$tmp/$name/"
 mkdir "$tmp/$name/web"
 cp -R web/src web/tests web/playwright.config.ts web/vite.config.ts web/package.json web/tsconfig.json web/index.html web/bun.lock web/eslint.config.js "$tmp/$name/web/"
 tar -C "$tmp" -czf "$tmp/$name.tar.gz" "$name"

@@ -127,7 +127,12 @@ try {
   await request("backups", undefined, 403);
   await request("backups", {}, 403);
   const previous = token;
-  const change = { username: "read", enabled: false, role: "viewer", revision: 0 };
+  const change = {
+    username: "read",
+    enabled: false,
+    role: "viewer",
+    revision: 0,
+  };
   await request("users/access", change, 403);
   token = admin;
   await request("users/access", { ...change, username: "test" }, 400);
@@ -138,14 +143,19 @@ try {
   token = admin;
   await request("users/access", change, 400);
   const replacement = crypto.randomUUID();
-  await request("users/access", { ...change, enabled: true, revision: 1, password: replacement });
+  await request("users/access", {
+    ...change,
+    enabled: true,
+    revision: 1,
+    password: replacement,
+  });
   await request("login", viewer, 401);
   token = (await request("login", { ...viewer, password: replacement })).token;
   await request("jobs");
   token = admin;
   const accounts = await request("users");
-  assert.ok(accounts.every(x => !x.password));
-  assert.equal(accounts.find(x => x.username === "read").revision, 2);
+  assert.ok(accounts.every((x) => !x.password));
+  assert.equal(accounts.find((x) => x.username === "read").revision, 2);
   assert.ok((await request("openapi.json")).paths["/workflows/{id}/run"]);
   const secret = crypto.randomUUID();
   await request("credentials", { name: "test", secret });
@@ -187,6 +197,40 @@ try {
       assert.equal(received.length, 2);
     }
   }
+  const receiptFlow = await request("workflows", {
+    schema: 1,
+    name: "Receipt replay",
+    nodes: [
+      { id: "send", kind: "https", config: { endpoint: "test" } },
+      { id: "reject", kind: "extension", config: { extension: "csv" } },
+    ],
+    edges: [{ from: "send", to: "reject" }],
+  });
+  await request("workflows/" + receiptFlow.id + "/publish", {});
+  const onceOnly = await request(
+    "workflows/" + receiptFlow.id + "/run?name=single.txt",
+    Buffer.from("deliver-once"),
+  );
+  for (const attempt of [1, 2]) {
+    if (attempt === 2) await request("jobs/" + onceOnly.id + "/retry", {});
+    await wait(async () => {
+      const row = await request("jobs/" + onceOnly.id);
+      return row.attempt === attempt && row.status === "quarantined";
+    });
+    const row = await request("jobs/" + onceOnly.id);
+    assert.ok(
+      row.steps.some(
+        (step) =>
+          step.attempt === attempt &&
+          step.node === "send" &&
+          step.status === "completed",
+      ),
+    );
+    assert.equal(
+      received.filter((item) => item.body === "deliver-once").length,
+      1,
+    );
+  }
   const transient = await request("workflows", {
     schema: 1,
     name: "Deadline",
@@ -206,6 +250,55 @@ try {
     async () => (await request("jobs/" + slow.id)).status === "failed",
   );
   assert.equal((await request("jobs/" + slow.id)).attempt, 2);
+  // Kill after conversion and before delivery. Only the unfinished delay should rerun.
+  const resumeFlow = await request("workflows", {
+    schema: 1,
+    name: "Checkpoint recovery",
+    nodes: [
+      { id: "count", kind: "line_count" },
+      { id: "convert", kind: "csv_to_json" },
+      { id: "wait", kind: "delay", config: { seconds: 2 } },
+      {
+        id: "publish",
+        kind: "deliver",
+        config: { folder: "resume", filename: "{lines}-{name}" },
+      },
+    ],
+    edges: [
+      { from: "count", to: "convert" },
+      { from: "convert", to: "wait" },
+      { from: "wait", to: "publish" },
+    ],
+  });
+  await request("workflows/" + resumeFlow.id + "/publish", {});
+  const converted = await request(
+    "workflows/" + resumeFlow.id + "/run?name=items.csv",
+    Buffer.from("sku\nblue\n"),
+  );
+  const inspectConversion = () => request("jobs/" + converted.id);
+  await wait(async () =>
+    (await inspectConversion()).steps.some(
+      (s) => s.node === "wait" && s.status === "running",
+    ),
+  );
+  const beforeCrash = await inspectConversion();
+  assert.equal(beforeCrash.outputs.length, 1);
+  await stop("SIGKILL");
+  await start();
+  await wait(async () => (await inspectConversion()).status === "completed");
+  const afterCrash = await inspectConversion();
+  assert.equal(afterCrash.attempt, 2);
+  assert.deepEqual(afterCrash.outputs, beforeCrash.outputs);
+  assert.equal(
+    afterCrash.steps.filter(
+      (s) => s.node === "convert" && s.status === "running",
+    ).length,
+    1,
+  );
+  assert.deepEqual(
+    JSON.parse(readFileSync(data + "/outbox/resume/2-items.json", "utf8")),
+    [{ sku: "blue" }],
+  );
   const flow = {
     schema: 1,
     name: "Lifecycle",

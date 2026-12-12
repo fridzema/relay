@@ -105,6 +105,35 @@ pub fn save(root: &Path, Secret { name, secret }: Secret) -> Result<()> {
     fs::File::open(dir)?.sync_all()?;
     Ok(())
 }
+// A manual retry may regenerate different bytes or use an edited endpoint
+// profile. Never reuse an earlier success for either of those operations.
+async fn delivery_binding(key: &str, url: &str, path: &Path) -> Result<String> {
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut buf = vec![0; 256 * 1024];
+    let mut digest = blake3::Hasher::new();
+    loop {
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buf[..n]);
+    }
+    Ok(serde_json::to_string(&(
+        "relay-https-receipt-v1",
+        key,
+        url,
+        digest.finalize().to_hex().as_str(),
+    ))?)
+}
+
+fn verified_receipt(cipher: &Cipher, binding: &str, data: &[u8]) -> Result<String> {
+    let bytes=unseal(cipher,binding,data).map_err(|_|anyhow::anyhow!("Uncertain delivery or changed endpoint or payload. Reconcile the receipt before retrying."))?;
+    let receipt = String::from_utf8(bytes)?;
+    ensure!(receipt.starts_with("HTTP 2"), "Invalid HTTPS receipt");
+    Ok(receipt)
+}
+
 pub async fn post(root: &Path, name: &str, path: &Path, job: &str, node: &str) -> Result<String> {
     let t = TARGETS.get().context("No endpoints")?;
     let url = t.urls.get(name).context("Unknown endpoint")?;
@@ -117,13 +146,10 @@ pub async fn post(root: &Path, name: &str, path: &Path, job: &str, node: &str) -
         .to_string();
     let dir = root.join("receipts");
     let record = dir.join(&key);
-    if record.exists() {
-        let receipt = tokio::fs::read_to_string(record).await?;
-        ensure!(
-            receipt.starts_with("HTTP 2"),
-            "Uncertain delivery, inspect endpoint and receipt before retry"
-        );
-        return Ok(receipt);
+    let binding = delivery_binding(&key, url.as_str(), path).await?;
+    if record.try_exists()? {
+        let receipt = tokio::fs::read(&record).await?;
+        return verified_receipt(&t.cipher, &binding, &receipt);
     }
     let mut builder = reqwest::Client::builder();
     if let Some(file) = std::env::var_os("RELAY_CA_FILE") {
@@ -157,7 +183,7 @@ pub async fn post(root: &Path, name: &str, path: &Path, job: &str, node: &str) -
     );
     let receipt = format!("HTTP {} · {key}", status.as_u16());
     let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-    file.write_all(receipt.as_bytes())?;
+    file.write_all(&seal(&t.cipher, &binding, receipt.as_bytes())?)?;
     file.as_file().sync_all()?;
     file.persist(record)?;
     fs::File::open(dir)?.sync_all()?;
@@ -171,4 +197,28 @@ fn encrypted_tokens_bound_to_endpoint() {
     assert!(unseal(&c, "b", &data).is_err());
     data[0] ^= 1;
     assert!(unseal(&c, "a", &data).is_err());
+}
+
+#[tokio::test]
+async fn receipt_requires_original_key_endpoint_and_bytes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("input");
+    tokio::fs::write(&path, b"first").await?;
+    let cipher = Cipher::new(&[2; 32].into());
+    let binding = delivery_binding("job-key", "https://example.test/a", &path).await?;
+    let receipt = seal(&cipher, &binding, b"HTTP 201")?;
+    assert_eq!(verified_receipt(&cipher, &binding, &receipt)?, "HTTP 201");
+    assert!(verified_receipt(&cipher, &binding, b"HTTP 201").is_err());
+    assert!(verified_receipt(&cipher, &binding, b"").is_err());
+    for (key, url) in [
+        ("job-key", "https://example.test/b"),
+        ("other", "https://example.test/a"),
+    ] {
+        let changed = delivery_binding(key, url, &path).await?;
+        assert!(verified_receipt(&cipher, &changed, &receipt).is_err());
+    }
+    tokio::fs::write(&path, b"other").await?;
+    let changed = delivery_binding("job-key", "https://example.test/a", &path).await?;
+    assert!(verified_receipt(&cipher, &changed, &receipt).is_err());
+    Ok(())
 }

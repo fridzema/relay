@@ -287,7 +287,10 @@ async fn stale_output_and_precommit_orphan_are_never_adopted() -> Result<()> {
     let dir = s.root.join("artifacts");
     let scratch = s.root.join("result");
     fs::write(&scratch, b"result").await?;
-    let result = || crate::engine::Derived {
+    let result = || crate::engine::Checkpoint {
+        vars: Default::default(),
+        failure: false,
+        detail: String::new(),
         node: "transform".into(),
         path: scratch.clone(),
         name: "result".into(),
@@ -311,5 +314,157 @@ async fn stale_output_and_precommit_orphan_are_never_adopted() -> Result<()> {
         json!([])
     );
     assert_eq!(crate::platform::stats(&s).await?["bytes"], 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn corrupted_checkpoints_stop_before_delivery() -> Result<()> {
+    for damage in ["content", "parents", "version", "missing"] {
+        let (_dir, s) = install().await?;
+        let w: Workflow = serde_json::from_value(json!({"schema":1,"name":"resume","nodes":[
+            {"id":"convert","kind":"csv_to_json"},
+            {"id":"send","kind":"deliver","config":{"folder":"final"}}
+        ],"edges":[{"from":"convert","to":"send"}]}))?;
+        crate::platform::save(&s, Some("test"), &w).await?;
+        crate::platform::publish(&s, "test").await?;
+        let job = s
+            .ingest("test", "in.csv", &b"sku\nblue\n"[..], None)
+            .await?;
+        let claim = s.claim().await?.unwrap();
+        let scratch = s.root.join("tmp-result");
+        fs::write(&scratch, b"[]").await?;
+        let path = s
+            .publish_output(
+                &job,
+                &claim.owner,
+                crate::engine::Checkpoint {
+                    node: "convert".into(),
+                    path: scratch,
+                    name: "in.json".into(),
+                    parents: vec![s.root.join("artifacts").join(claim.artifact)],
+                    failure: false,
+                    vars: Default::default(),
+                    detail: "converted".into(),
+                },
+            )
+            .await?;
+        match damage {
+            "content" => fs::write(&path, b"{}").await?,
+            "parents" => {
+                sqlx::query("DELETE FROM artifact_relations")
+                    .execute(&s.db)
+                    .await?;
+            }
+            "version" => {
+                sqlx::query("UPDATE checkpoints SET version=1")
+                    .execute(&s.db)
+                    .await?;
+            }
+            _ => fs::remove_file(path).await?,
+        }
+        s.recover(true).await?;
+        s.process(s.claim().await?.unwrap(), CancellationToken::new())
+            .await?;
+        assert_eq!(status(&s, &job).await?, "quarantined", "{damage}");
+        assert!(!s.root.join("outbox/final/in.json").exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_external_dispatch_requires_operator_review() -> Result<()> {
+    for kind in ["exec.local", "upload.archive"] {
+        let (_dir, s) = install().await?;
+        let job = s.ingest("test", "in", &b"data"[..], None).await?;
+        let claim = s.claim().await?.unwrap();
+        sqlx::query(
+            "INSERT INTO job_steps(job,attempt,node,status,detail) VALUES(?,?,'send','running',?)",
+        )
+        .bind(&job)
+        .bind(claim.attempt)
+        .bind(kind)
+        .execute(&s.db)
+        .await?;
+        s.recover(true).await?;
+        assert_eq!(status(&s, &job).await?, "recovery_required");
+        assert!(s.claim().await?.is_none());
+        s.action(&job, "retry").await?;
+        let retry = s.claim().await?.unwrap();
+        assert_eq!(retry.first_attempt, 2);
+        s.recover(true).await?;
+        assert_eq!(status(&s, &job).await?, "queued");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_preserves_failure_route_and_committed_delivery() -> Result<()> {
+    let (_dir, s) = install().await?;
+    let w: Workflow = serde_yaml_ng::from_str(include_str!("../../examples/route.yaml"))?;
+    crate::platform::save(&s, Some("test"), &w).await?;
+    crate::platform::publish(&s, "test").await?;
+    let job = s.ingest("test", "in.txt", &b"one"[..], None).await?;
+    s.process(s.claim().await?.unwrap(), CancellationToken::new())
+        .await?;
+    let target = s.root.join("outbox/review/in.txt");
+    assert_eq!(fs::read(&target).await?, b"one");
+    // Simulate interruption after the last node commit and external consumption.
+    fs::remove_file(&target).await?;
+    sqlx::query("UPDATE jobs SET status='running',lease=0 WHERE id=?")
+        .bind(&job)
+        .execute(&s.db)
+        .await?;
+    s.recover(false).await?;
+    s.process(s.claim().await?.unwrap(), CancellationToken::new())
+        .await?;
+    assert_eq!(status(&s, &job).await?, "completed");
+    assert!(!target.exists());
+    assert!(!s.root.join("outbox/documents/in.txt").exists());
+    let steps = crate::platform::inspect(&s, &job).await?;
+    for (node, state) in [
+        ("check", "failed"),
+        ("review", "completed"),
+        ("documents", "skipped"),
+    ] {
+        assert!(
+            steps["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["attempt"] == 2 && e["node"] == node && e["status"] == state)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn automatic_retry_keeps_epoch_but_operator_retry_starts_fresh() -> Result<()> {
+    let (_dir, s) = install().await?;
+    let w: Workflow = serde_json::from_value(json!({"schema":1,"name":"retry","nodes":[
+        {"id":"convert","kind":"csv_to_json"},
+        {"id":"slow","kind":"delay","timeout":1,"config":{"seconds":2}}
+    ],"edges":[{"from":"convert","to":"slow"}],"attempts":2}))?;
+    crate::platform::save(&s, Some("test"), &w).await?;
+    crate::platform::publish(&s, "test").await?;
+    let job = s.ingest("test", "in.csv", &b"id\n1\n"[..], None).await?;
+    for (attempt, expected, outputs) in [
+        (1, "retry_scheduled", 1),
+        (2, "failed", 1),
+        (3, "retry_scheduled", 2),
+    ] {
+        if attempt == 3 {
+            s.action(&job, "retry").await?;
+        }
+        sqlx::query("UPDATE jobs SET due=0 WHERE id=?")
+            .bind(&job)
+            .execute(&s.db)
+            .await?;
+        let claim = s.claim().await?.unwrap();
+        assert_eq!(claim.attempt, attempt);
+        s.process(claim, CancellationToken::new()).await?;
+        let detail = crate::platform::inspect(&s, &job).await?;
+        assert_eq!(detail["status"], expected);
+        assert_eq!(detail["outputs"].as_array().unwrap().len(), outputs);
+    }
     Ok(())
 }

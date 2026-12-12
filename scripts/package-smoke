@@ -14,11 +14,23 @@ tar -xzf "$name.tar.gz" -C "$testdir"
 cd "$testdir/$name"
 export RELAY_DATA="$testdir/data"
 ./relay workflow validate examples/csv.yaml
+./relay workflow import examples/normalize.yaml > "$testdir/import.json"
+workflow=$(node -p 'require(process.argv[1]).id' "$testdir/import.json")
+printf 'first\r\nsecond\rthird\n' > "$testdir/lines.txt"
+printf 'first\nsecond\nthird\n' > "$testdir/expected.txt"
+./relay workflow run "$workflow" "$testdir/lines.txt"
 ./relay serve --bind 127.0.0.1:19881 &
 pid=$!
 curl -fsS --retry 4 --retry-connrefused http://127.0.0.1:19881/api/v1/ready
 kill -0 "$pid"
 curl -fsS http://127.0.0.1:19881/ | grep -iq '<!doctype html>'
+delivery="$RELAY_DATA/outbox/text/3-lines.txt"
+for _ in $(seq 1 50); do
+  if [ -f "$delivery" ]; then break; fi
+  kill -0 "$pid"
+  sleep 0.1
+done
+cmp "$delivery" "$testdir/expected.txt"
 kill -TERM "$pid"
 wait "$pid"
 pid=

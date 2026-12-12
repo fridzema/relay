@@ -11,6 +11,7 @@ Treat this version as pre-release. Report vulnerabilities privately to the repos
 - Isolate the service account. Keep the data root, its parents and backup paths private. Never allow producers to change root directories or files in the managed store. Capabilities and name checks reduce traversal risk. A hostile local account racing directory replacement is outside the supported deployment model.
 - Treat files as hostile. Use OS CPU, disk, memory and process limits. Archive and image bounds do not guarantee decoder safety. External commands are trusted and unsandboxed. Use fixed command profiles, no shell and minimal environment. Do not enable tools on untrusted feeds without separate isolation.
 - Protect master keys separately from snapshots. Never reuse an endpoint alias for an unrelated service. Restrict DNS and outbound access. Protect rclone configuration and service environment. SFTP requires pinned host keys. Never include secrets in node settings, variables, filenames or URLs.
+- Treat statically linked processors as trusted service code. The SDK supplies bounded streams and metadata but does not prevent independent OS access. Only build reviewed extensions.
 - Check stored artifacts and delivery receipts before retrying uncertain work. Stop Relay before restoring. Trust only authenticated backup sources. A manifest checksum cannot prove origin.
 
 See docs/verification.md for tested boundaries and remaining gaps. No supported production release has been declared.

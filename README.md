@@ -68,17 +68,17 @@ curl -fsS -H "Authorization: Bearer $TOKEN" \
 
 - Visual editing, immutable publication, schema 1 YAML/JSON, conditional branches, parallel steps and deterministic joins. Try [conditional routing](examples/route.yaml) or [fan-out and archival](examples/distribute.json).
 - Streaming input, BLAKE3 verification, polling and filesystem notifications, readiness markers, managed inputs and derived files with parent links, bounded queues, lease recovery, retry and quarantine.
-- File checks, templates, metadata, ZIP, CSV, JSON, XML, images and verified local delivery. Operator-configured tools can add PDF processing. Optional HTTPS, SFTP and S3-compatible connections require provisioning. Read [processor contracts](docs/plugin-development.md) and [remote source requirements](docs/remote-sources.md).
+- [Rust processor SDK](docs/plugin-development.md), streaming [line normalization and counting](examples/normalize.yaml), file checks, templates, metadata, ZIP, CSV, JSON, XML, images and verified local delivery. Operator-configured tools can add PDF processing. Optional HTTPS, SFTP and S3-compatible connections require provisioning. Read [processor contracts](docs/plugin-development.md) and [remote source requirements](docs/remote-sources.md).
 - Administrator and viewer roles, encrypted HTTPS credentials, revocable upload webhooks, audit records, metrics and verified snapshots from the UI or offline CLI.
 
 ## Operating boundaries
 
-Use trusted operators and a dedicated private service account. Keep SQLite on a local disk. Stability checks are heuristics. Adopt atomic handoff, explicit markers and unique immutable source names. Recovery replays the graph. External effects can be uncertain. Registered commands have the service account's OS permissions. Each attempt can retain additional derived files until offline pruning. Online snapshots require a quiet queue. CLI backups and retention require downtime. The UI shows up to 500 workflows. Per-node execution history lives in job details.
+Use trusted operators and a dedicated private service account. Keep SQLite on a local disk. Stability checks are heuristics. Adopt atomic handoff, explicit markers and unique immutable source names. Automatic recovery resumes verified checkpoints. Manual retry replays the entire graph. External effects can be uncertain. Registered commands have the service account's OS permissions. Operator retries can retain additional derived files until offline pruning. Online snapshots require a quiet queue. CLI backups and retention require downtime. The UI shows up to 500 workflows. Per-node execution history lives in job details.
 
 [Architecture](docs/architecture.md) · [Storage](docs/storage.md) · [Deployment and restore](docs/deployment.md) · [Troubleshooting](docs/troubleshooting.md)
 
 ## Development
 
-Run `scripts/check` with the prerequisites in [development](docs/development.md). See [contributing](CONTRIBUTING.md), [roadmap](PLAN.md) and [current status](PROGRESS.md). Remaining work includes resume from verified step outputs, stronger integration tests against real remote services, more complete administration and accessibility coverage, and a release dependency and license review.
+Run `scripts/check` with the prerequisites in [development](docs/development.md). See [contributing](CONTRIBUTING.md), [roadmap](PLAN.md) and [current status](PROGRESS.md). Remaining work includes stronger integration tests against real remote services, more complete administration and accessibility coverage, and a release dependency and license review.
 
 Apache License 2.0. See [LICENSE](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.txt).

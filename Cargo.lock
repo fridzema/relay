@@ -2136,6 +2136,8 @@ dependencies = [
  "mime_guess",
  "notify",
  "quick-xml",
+ "relay-sdk",
+ "relay-text",
  "reqwest",
  "rust-embed",
  "rustix",
@@ -2150,6 +2152,20 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "zip",
+]
+
+[[package]]
+name = "relay-sdk"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "relay-text"
+version = "1.0.0"
+dependencies = [
+ "relay-sdk",
 ]
 
 [[package]]

@@ -70,10 +70,15 @@ impl Store {
     }
     async fn recover(&self, startup: bool) -> Result<()> {
         // A crash consumes an attempt. Never silently loop on a crashing input.
-        sqlx::query("UPDATE jobs AS j SET status=CASE WHEN attempt-first_attempt+1>=
+        sqlx::query("UPDATE jobs AS j SET status=CASE WHEN
+ EXISTS(SELECT 1 FROM uncertain_dispatch u WHERE u.job=j.id AND u.attempt=j.attempt)
+ OR attempt-first_attempt+1>=
  coalesce((SELECT json_extract(definition,'$.attempts') FROM versions WHERE workflow=j.workflow AND version=j.version),1)
  THEN 'recovery_required' ELSE 'queued' END, owner=NULL, lease=0,
- updated=unixepoch(),error='Worker interrupted' WHERE status='running' AND (lease<=unixepoch() OR ?)")
+ updated=unixepoch(),error=CASE WHEN EXISTS(
+ SELECT 1 FROM uncertain_dispatch u WHERE u.job=j.id AND u.attempt=j.attempt)
+ THEN 'Interrupted external action. Check the destination or tool before retrying.'
+ ELSE 'Worker interrupted' END WHERE status='running' AND (lease<=unixepoch() OR ?)")
  .bind(startup).execute(&self.db).await?;
         Ok(())
     }
@@ -118,61 +123,6 @@ impl Store {
         }
         Ok(())
     }
-    async fn publish_output(
-        &self,
-        job: &str,
-        owner: &str,
-        out: crate::engine::Derived,
-    ) -> Result<PathBuf> {
-        let dir = self.root.join("artifacts");
-        ensure!(
-            fs::symlink_metadata(&out.path).await?.is_file(),
-            "Invalid output"
-        );
-        let (temp, size, hash) = self.stage(fs::File::open(&out.path).await?).await?;
-        let artifact = id();
-        let path = dir.join(&artifact);
-        let mime = mime_guess::from_path(&out.name)
-            .first_or_octet_stream()
-            .to_string();
-        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        let used: i64 = sqlx::query_scalar("SELECT bytes FROM storage_totals WHERE id=1")
-            .fetch_one(&mut *tx)
-            .await?;
-        ensure!(size <= self.quota - used, "storage quota reached");
-        sqlx::query(
-            "INSERT INTO artifacts(id,name,size,mime,checksum,source) VALUES(?,?,?,?,?,'derived')",
-        )
-        .bind(&artifact)
-        .bind(out.name)
-        .bind(size)
-        .bind(mime)
-        .bind(hash)
-        .execute(&mut *tx)
-        .await?;
-        let row=sqlx::query("INSERT INTO outputs(artifact,job,attempt,node) SELECT ?,id,attempt,? FROM jobs WHERE id=? AND owner=? AND lease>unixepoch() AND status='running'")
-            .bind(&artifact).bind(out.node).bind(job).bind(owner).execute(&mut *tx).await?;
-        ensure!(row.rows_affected() == 1, "lease lost");
-        for parent in out.parents {
-            ensure!(parent.parent() == Some(dir.as_path()), "Unknown parent");
-            let key = parent
-                .file_name()
-                .and_then(|v| v.to_str())
-                .context("Invalid parent")?;
-            sqlx::query(
-                "INSERT INTO artifact_relations(child,parent) VALUES(?,?) ON CONFLICT DO NOTHING",
-            )
-            .bind(&artifact)
-            .bind(key)
-            .execute(&mut *tx)
-            .await?;
-        }
-        temp.persist_noclobber(&path)?;
-        #[cfg(unix)]
-        fs::File::open(dir).await?.sync_all().await?;
-        tx.commit().await?;
-        Ok(path)
-    }
     async fn process(&self, claim: Claim, shutdown: CancellationToken) -> Result<()> {
         let Claim {
             id: job,
@@ -186,7 +136,7 @@ impl Store {
         tracing::info!(%job,attempt,"running");
         let def: String =
             sqlx::query_scalar("SELECT definition FROM versions WHERE workflow=? AND version=?")
-                .bind(workflow)
+                .bind(&workflow)
                 .bind(version)
                 .fetch_one(&self.db)
                 .await?;
@@ -196,7 +146,7 @@ impl Store {
                 .bind(&artifact)
                 .fetch_one(&self.db)
                 .await?;
-        let input = self.root.join("artifacts").join(artifact);
+        let input = self.root.join("artifacts").join(&artifact);
         let checkpoint = |node: String, status: String, detail: String| {
             let db = &self.db;
             let job = &job;
@@ -219,24 +169,18 @@ impl Store {
             }
         };
         let execution = async {
-            let mut file = fs::File::open(&input).await?;
-            let mut h = blake3::Hasher::new();
-            let mut buf = vec![0; 256 * 1024];
-            loop {
-                let n = file.read(&mut buf).await?;
-                if n == 0 {
-                    break;
-                }
-                h.update(&buf[..n]);
-            }
-            ensure!(
-                h.finalize().to_hex().as_str() == expected,
-                "managed artifact checksum mismatch"
-            );
-            crate::engine::run_graph(&w, &input, &name, &self.root, &job, checkpoint, |out| {
-                self.publish_output(&job, &owner, out)
-            })
-            .await
+            checkpoints::verify(&input, &expected).await?;
+            let saved = if attempt > first_attempt {
+                self.resume(&job, first_attempt, &workflow, version, &artifact)
+                    .await?
+            } else {
+                Default::default()
+            };
+            let journal = crate::engine::Journal {
+                saved,
+                record: |out| self.publish_output(&job, &owner, out),
+            };
+            crate::engine::run_graph(&w, &input, &name, &self.root, &job, checkpoint, journal).await
         };
         tokio::pin!(execution);
         let mut heartbeat = tokio::time::interval(Duration::from_secs(1));
@@ -263,7 +207,23 @@ impl Store {
                 let transient = e.downcast_ref::<std::io::Error>().is_some();
                 let round = attempt - first_attempt + 1;
                 let message = Some(e.to_string().chars().take(512).collect::<String>());
-                if transient && round < i64::from(w.attempts) {
+                if sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM uncertain_dispatch WHERE job=? AND attempt=?)",
+                )
+                .bind(&job)
+                .bind(attempt)
+                .fetch_one(&self.db)
+                .await?
+                {
+                    (
+                        "recovery_required",
+                        Some(format!(
+                            "Check external action before retrying. {}",
+                            message.as_deref().unwrap_or_default()
+                        )),
+                        0,
+                    )
+                } else if transient && round < i64::from(w.attempts) {
                     let jitter =
                         blake3::hash(format!("{job}:{attempt}").as_bytes()).as_bytes()[0] % 3;
                     (

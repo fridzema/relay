@@ -11,7 +11,7 @@ Base path `/api/v1`. Retrieve `GET /openapi.json` for operations and request sha
 |POST workflows/validate|Validate without saving.|
 |POST workflows/{id}/publish or pause|Append immutable version or toggle scheduling. GET workflows/{id}/versions reads published definitions.|
 |POST workflows/{id}/run?name=batch.csv|Raw binary body. Optional Idempotency-Key scoped to workflow and matched against name and BLAKE3. Returns job id.|
-|GET jobs or jobs/{id}|Filter list with status. Detail includes step attempts, job events and outputs. Each output row identifies one parent, the producing step, attempt, file ID, name, size, BLAKE3 checksum and expiry flag. Joins can return several rows for one file. POST jobs/{id}/cancel or retry.|
+|GET jobs or jobs/{id}|Filter list with status. Detail includes step attempts, job events and outputs. Each output row identifies one parent, the producing step, attempt, file ID, name, size, BLAKE3 checksum and expiry flag. Joins can return several rows for one file. POST jobs/{id}/cancel or retry. A manual retry replays the entire graph and can repeat earlier deliveries. Automatic recovery resumes verified checkpoints.|
 |GET artifacts or artifacts/{id}|Metadata list or binary download.|
 |GET credentials, POST credentials|List endpoint labels and provisioning flags. Set encrypted token with name and secret.|
 |GET processors, sources, audit|Manifests, last source observations and administrative request history.|

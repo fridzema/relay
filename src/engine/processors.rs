@@ -131,11 +131,6 @@ pub(super) fn process(
             msg = publish(root, &a, &folder, &name, c["overwrite"] == true, cancel)?;
         }
         "exists" | "split" => {}
-        "line_count" => {
-            let count = super::line_count::count(File::open(&a.path)?)?;
-            msg = format!("{count} lines");
-            a.vars.insert("lines".to_owned(), count.to_string());
-        }
         "rename" => {
             a.name = render(txt("filename"), &a, job)?;
             safe_name(&a.name)?;
@@ -335,7 +330,7 @@ pub(super) fn process(
                 }
             }
         }
-        _ => bail!("unknown processor"),
+        _ => return super::native::run(n, a, &out, job, cancel),
     }
     if out.try_exists()? {
         a.path = out;

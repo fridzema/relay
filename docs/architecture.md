@@ -20,4 +20,4 @@ flowchart LR
   W --> DB
 ```
 
-See [storage](storage.md) for transaction boundaries, [processor contracts](plugin-development.md) for branch behavior and [decisions](adr/001-standalone.md). There is no distributed coordination. A worker needing an external side effect must either reconcile by identity or surface uncertainty for human review.
+See [storage](storage.md) for transaction boundaries, [processor contracts](plugin-development.md) for branch behavior and [decisions](adr/001-standalone.md). The [checkpoint decision](adr/003-checkpoints.md) describes resumable node state and replay boundaries. The [native SDK](plugin-development.md) separates stream processors from the trusted host adapter. There is no distributed coordination. A worker needing an external side effect must either reconcile by identity or surface uncertainty for human review.

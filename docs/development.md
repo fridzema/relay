@@ -41,4 +41,8 @@ On Linux, `scripts/benchmark` also captures resource usage through Python's wait
 
 ## Archive verification
 
-On Linux run `scripts/package` and `scripts/package-smoke` from the repository root. The latter verifies the SHA-256 file, extracts into fresh temporary storage, validates the CSV example, starts the extracted server on loopback port 19881, checks readiness and embedded HTML, sends SIGTERM and runs the offline doctor.
+On Linux run `scripts/package` and `scripts/package-smoke` from the repository root. The latter verifies the SHA-256 file, extracts into fresh temporary storage, validates the CSV example, queues a text normalization workflow through the CLI, starts the extracted server on loopback port 19881, checks readiness, embedded HTML and delivered file bytes, sends SIGTERM and runs the offline doctor.
+
+## Native extensions
+
+Run `cargo doc --locked --no-deps -p relay-sdk -p relay-text` to build the SDK reference and independent example documentation. The full workspace check includes their tests. The Rust executable and Docker build both resolve the local crates without a registry publication.

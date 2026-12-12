@@ -13,3 +13,8 @@ web/test-results
 !docs/workflow.schema.json
 !LICENSE
 !THIRD-PARTY-NOTICES.txt
+
+!crates/
+!crates/**
+!extensions/
+!extensions/**

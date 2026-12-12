@@ -339,7 +339,7 @@ function change(path: string) {
   if (
     path.endsWith("retry") &&
     !confirm(
-      "Retry this job? Delivery may repeat. Verify previous effects before proceeding.",
+      "Run the entire workflow again? Check previous deliveries and external actions first. They may be repeated.",
     )
   )
     return;

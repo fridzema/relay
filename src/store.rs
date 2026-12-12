@@ -1,3 +1,4 @@
+mod checkpoints;
 mod retention;
 use crate::engine::Workflow;
 use anyhow::{Context, Result, ensure};

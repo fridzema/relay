@@ -238,3 +238,37 @@ fn graph_validation_matches_transitive_closure() {
         );
     }
 }
+
+#[tokio::test]
+async fn unhandled_failure_blocks_partial_join_but_drains_siblings() -> Result<()> {
+    let w = serde_json::from_value(json!({"schema":1,"name":"partial","nodes":[
+        {"id":"root","kind":"split"},
+        {"id":"left","kind":"extension","config":{"extension":"pdf"}},
+        {"id":"right","kind":"deliver","config":{"folder":"independent"}},
+        {"id":"join","kind":"merge"},
+        {"id":"out","kind":"deliver","config":{"folder":"joined"}}
+    ],"edges":[{"from":"root","to":"left"},{"from":"root","to":"right"},{"from":"left","to":"join"},{"from":"right","to":"join"},{"from":"join","to":"out"}]}))?;
+    let d = tempfile::tempdir()?;
+    assert!(run(&w, d.path(), "in.txt", b"data").await.is_err());
+    assert_eq!(
+        fs::read(d.path().join("outbox/independent/in.txt"))?,
+        b"data"
+    );
+    assert!(!d.path().join("outbox/joined/in.txt").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn sdk_stream_and_metadata_pipeline() -> Result<()> {
+    let w: Workflow = serde_yaml_ng::from_str(include_str!("../../examples/normalize.yaml"))?;
+    let root = tempfile::tempdir()?;
+    run(&w, root.path(), "in.txt", b"a\r\nb\rc\n").await?;
+    assert_eq!(
+        fs::read(root.path().join("outbox/text/3-in.txt"))?,
+        b"a\nb\nc\n"
+    );
+    let mut invalid = w;
+    invalid.nodes[0].config = json!({"style":"unknown"});
+    assert!(invalid.validate().is_err());
+    Ok(())
+}
